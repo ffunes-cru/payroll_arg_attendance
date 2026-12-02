@@ -23,6 +23,33 @@ class HrPayslip(models.Model):
         help="Suma total de horas registradas en Asistencias (hr.attendance) en el período.",
     )
 
+    attendance_warning = fields.Char(
+        string="Fichadas a revisar",
+        compute="_compute_attendance_warning",
+        help="Fichadas del período que el recibo no puede pagar bien: sin salida, técnicas (el reloj no registró "
+             "la entrada o la salida) o de días que RR. HH. todavía no regularizó.",
+    )
+
+    @api.model
+    def _get_period_attendance_domain(self, contract, date_from, date_to):
+        """Dominio de las fichadas del empleado cuya entrada cae dentro del período, en hora local.
+
+        @param contract Contrato del recibo.
+        @param date_from Inicio del período.
+        @param date_to Fin del período.
+        @return Dominio de hr.attendance.
+        """
+        employee = contract.employee_id
+        cal = contract.resource_calendar_id or employee.resource_calendar_id
+        tz = pytz.timezone(cal.tz or employee.tz or DEFAULT_TZ) if cal else pytz.utc
+        tz_start = tz.localize(datetime.combine(date_from, time.min)).astimezone(pytz.utc).replace(tzinfo=None)
+        tz_end = tz.localize(datetime.combine(date_to, time.max)).astimezone(pytz.utc).replace(tzinfo=None)
+        return [
+            ("employee_id", "=", employee.id),
+            ("check_in", ">=", tz_start),
+            ("check_in", "<=", tz_end),
+        ]
+
     @api.model
     def _get_period_attendances(self, contract, date_from, date_to):
         """Fichadas cerradas (con salida) cuya entrada cae dentro del período, en hora local.
@@ -32,17 +59,56 @@ class HrPayslip(models.Model):
         @param date_to Fin del período.
         @return hr.attendance.
         """
-        employee = contract.employee_id
-        cal = contract.resource_calendar_id or employee.resource_calendar_id
-        tz = pytz.timezone(cal.tz or employee.tz or DEFAULT_TZ) if cal else pytz.utc
-        tz_start = tz.localize(datetime.combine(date_from, time.min)).astimezone(pytz.utc).replace(tzinfo=None)
-        tz_end = tz.localize(datetime.combine(date_to, time.max)).astimezone(pytz.utc).replace(tzinfo=None)
-        return self.env["hr.attendance"].search([
-            ("employee_id", "=", employee.id),
-            ("check_in", ">=", tz_start),
-            ("check_in", "<=", tz_end),
-            ("check_out", "!=", False),
-        ])
+        return self.env["hr.attendance"].search(
+            self._get_period_attendance_domain(contract, date_from, date_to) + [("check_out", "!=", False)])
+
+    @api.model
+    def _get_period_attendance_issues(self, contract, date_from, date_to):
+        """Lo que hay que revisar en las fichadas del período antes de liquidar con ellas.
+
+        - `open`: fichadas sin salida. No entran en las horas del recibo.
+        - `technical`: fichadas con la entrada o la salida técnica: el reloj no registró una de las dos y la
+          asistencia se cerró sola, así que casi no suma horas.
+        - `days`: días de control de fichadas en curso o irregulares, sin regularizar. Solo si está instalado
+          el control de fichadas de RR. HH. (`hr_crucianelli_attendance`, modelo `hr.attendance.day`).
+
+        @param contract Contrato del recibo.
+        @param date_from Inicio del período.
+        @param date_to Fin del período.
+        @return dict {"open": n, "technical": n, "days": n}.
+        """
+        Attendance = self.env["hr.attendance"]
+        domain = self._get_period_attendance_domain(contract, date_from, date_to)
+        issues = {
+            "open": Attendance.search_count(domain + [("check_out", "=", False)]),
+            "technical": Attendance.search_count(domain + [
+                ("check_out", "!=", False), "|", ("in_mode", "=", "technical"), ("out_mode", "=", "technical")]),
+            "days": 0,
+        }
+        if "hr.attendance.day" in self.env:
+            issues["days"] = self.env["hr.attendance.day"].sudo().search_count([
+                ("employee_id", "=", contract.employee_id.id),
+                ("date", ">=", date_from),
+                ("date", "<=", date_to),
+                ("state", "in", ("pending", "irregular")),
+            ])
+        return issues
+
+    @api.depends("contract_id", "date_from", "date_to")
+    def _compute_attendance_warning(self):
+        """Arma el aviso del recibo con las fichadas a revisar; vacío si no hay ninguna."""
+        labels = (
+            ("open", self.env._("sin salida: %s")),
+            ("technical", self.env._("técnicas, con la entrada o la salida faltante: %s")),
+            ("days", self.env._("días de control sin regularizar: %s")),
+        )
+        for slip in self:
+            if not (slip.contract_id and slip.date_from and slip.date_to):
+                slip.attendance_warning = False
+                continue
+            issues = slip._get_period_attendance_issues(slip.contract_id, slip.date_from, slip.date_to)
+            parts = [label % issues[key] for key, label in labels if issues[key]]
+            slip.attendance_warning = ", ".join(parts) or False
 
     @api.depends("contract_id", "date_from", "date_to")
     def _compute_attendance_hours(self):

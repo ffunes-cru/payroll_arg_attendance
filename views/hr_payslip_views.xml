@@ -6,6 +6,11 @@
         <field name="inherit_id" ref="payroll.hr_payslip_view_form"/>
         <field name="arch" type="xml">
             <xpath expr="//notebook" position="before">
+                <field name="attendance_warning" invisible="1"/>
+                <div class="alert alert-warning" role="alert" invisible="not attendance_warning">
+                    Fichadas a revisar antes de liquidar: <field name="attendance_warning" readonly="1" class="d-inline"/>.
+                    Las horas del recibo salen de las fichadas tal como están.
+                </div>
                 <group string="Asistencias Registradas">
                     <field name="attendance_hours_count" readonly="1"/>
                 </group>
