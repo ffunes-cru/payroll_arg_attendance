@@ -23,3 +23,16 @@ topes): ver `payroll_arg/docs/revision.md`. Documentación general: `payroll_arg
 .venv/bin/python odoo-bin -d <base_de_prueba> -u payroll_arg_attendance \
     --test-tags /payroll_arg_attendance --stop-after-init --http-port=8092
 ```
+
+## Aviso de fichadas a revisar
+
+El recibo muestra un aviso, arriba de las pestañas, cuando en su período hay fichadas que no se pueden pagar bien:
+
+- **Sin salida:** no entran en las horas del recibo.
+- **Técnicas:** el reloj no registró la entrada o la salida y la asistencia se cerró sola, así que casi no suma
+  horas.
+- **Días de control sin regularizar:** solo si está instalado el control de fichadas de RR. HH.
+  (`hr_crucianelli_attendance`); cuenta los días en curso o irregulares que RR. HH. todavía no resolvió.
+
+Es solo un aviso: no cambia las horas ni impide calcular o confirmar el recibo. Este módulo no depende del control
+de fichadas; si no está instalado, el tercer punto no se evalúa.
